@@ -35,6 +35,7 @@ public final class SnakeSelfTest {
         soundInvariants();
         renderSmoke();
         spriteTiling();
+        spriteWiring();
 
         System.out.println();
         if (failed == 0) {
@@ -658,6 +659,73 @@ public final class SnakeSelfTest {
             }
             check("素材渲染后画布非空", true, countNotTransparent(img) > 2000);
         }
+    }
+
+    /**
+     * 素材接线：验证 {@code BoardPanel} 真的用上了 {@code setSprite} 传进来的素材。
+     *
+     * <p>为什么必须测：这段代码曾经「写完了但没接线」——{@code SpriteSheet} 的加载、
+     * 拼接、角度计算全部由自检覆盖且全绿，唯独 {@code BoardPanel.paintSnake} 里
+     * 没有调用它，于是换肤功能上线后画面仍是一模一样的矢量蛇。
+     * 纯函数测得再全，也覆盖不到「有没有人调用它」。
+     *
+     * <p>判据只看像素：同一个局面渲染两次，接素材后画面必须变。
+     * 不比较具体画法，所以以后调素材细节不会让这条测试假红。
+     */
+    private static void spriteWiring() {
+        var model = new SnakeModel(20, 20);
+        BufferedImage plain = render(model, SnakeGame.Phase.RUNNING, 600, 600);
+
+        var sheet = SpriteSheet.load(new java.io.File("assets/hand"));
+        if (sheet == null) {
+            System.out.println("  [跳过] assets/hand 不存在，未跑素材接线测试");
+            return;
+        }
+
+        var panel = new BoardPanel(model);
+        panel.setSize(600, 600);
+        panel.setPhase(SnakeGame.Phase.RUNNING);
+        // 必须与 render() 的推进保持一致：食物有呼吸脉冲，timeMs 不同，
+        // 苹果半径就差一点点，会留下上百像素的边缘差异被误判成"没退回矢量"。
+        panel.animate(80);
+        panel.setSprite(sheet);
+        var img = new BufferedImage(600, 600, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = img.createGraphics();
+        try {
+            panel.paint(g);
+        } finally {
+            g.dispose();
+        }
+
+        int diff = countDiffPixels(plain, img);
+        // 阈值取 500：蛇与苹果约占数千像素，真接上必然远超此数；
+        // 若只是抗锯齿抖动则只有零散几十像素。
+        check("接入素材后画面必须改变（防素材未接线）", true, diff > 500);
+
+        // 传 null 必须退回矢量：画面要回到与初始一致的像素
+        panel.setSprite(null);
+        var back = new BufferedImage(600, 600, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g2 = back.createGraphics();
+        try {
+            panel.paint(g2);
+        } finally {
+            g2.dispose();
+        }
+        check("setSprite(null) 退回矢量绘制", 0, countDiffPixels(plain, back));
+    }
+
+    private static int countDiffPixels(BufferedImage a, BufferedImage b) {
+        int w = Math.min(a.getWidth(), b.getWidth());
+        int h = Math.min(a.getHeight(), b.getHeight());
+        int n = 0;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                if (a.getRGB(x, y) != b.getRGB(x, y)) {
+                    n++;
+                }
+            }
+        }
+        return n;
     }
 
     private static int countNotTransparent(BufferedImage img) {
