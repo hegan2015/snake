@@ -36,6 +36,7 @@ public final class SnakeSelfTest {
         renderSmoke();
         spriteTiling();
         spriteWiring();
+        settingsRobustness();
 
         System.out.println();
         if (failed == 0) {
@@ -658,6 +659,78 @@ public final class SnakeSelfTest {
                 g.dispose();
             }
             check("素材渲染后画布非空", true, countNotTransparent(img) > 2000);
+        }
+    }
+
+    /**
+     * 偏好文件容错：坏文件必须回落默认值，越界值必须被夹回，且一律不抛异常。
+     *
+     * <p>为什么测这个：配置文件是"用户可能手改"的输入，也是最容易在
+     * 升级后残留旧格式的地方。它的契约是<b>坏掉不影响主流程</b>——
+     * 顶多回到默认皮肤和音量，绝不能让游戏起不来。
+     *
+     * <p>这些用例只依赖文件 IO，不需要 AWT，所以能在这里跑而不是靠探针。
+     * 这正是把 Settings 从 SnakeGame 里拆出来的收益。
+     */
+    private static void settingsRobustness() {
+        var dir = new java.io.File("out/_selftest_settings");
+        dir.mkdirs();
+
+        // 1. 正常往返：存进去什么，读出来就是什么
+        var s = Settings.defaults();
+        s.setStyle(2);
+        s.setVolume(35);
+        s.setMuted(true);
+        var f = new java.io.File(dir, "normal");
+        s.save(f.toPath());
+        var back = Settings.load(f.toPath());
+        check("偏好往返：风格", 2, back.style());
+        check("偏好往返：音量", 35, back.volume());
+        check("偏好往返：静音", true, back.muted());
+
+        // 2. 越界值夹回区间，而不是原样接受
+        var over = new java.io.File(dir, "over");
+        write(over, "style=99\nvolume=999\n");
+        var so = Settings.load(over.toPath());
+        check("风格越界夹回上界", Settings.STYLE_COUNT - 1, so.style());
+        check("音量越界夹回 100", 100, so.volume());
+
+        var neg = new java.io.File(dir, "neg");
+        write(neg, "volume=-50\n");
+        check("音量负数夹回 0", 0, Settings.load(neg.toPath()).volume());
+
+        // 3. 坏内容一律回落默认值，不抛异常
+        var garbage = new java.io.File(dir, "garbage");
+        write(garbage, "style=abc\nvolume=xyz\n");
+        var sg = Settings.load(garbage.toPath());
+        check("非数字值回落默认风格", Settings.defaults().style(), sg.style());
+        check("非数字值回落默认音量", Settings.defaults().volume(), sg.volume());
+
+        var noEq = new java.io.File(dir, "noeq");
+        write(noEq, "style\nvolume\n");
+        check("缺等号回落默认风格", Settings.defaults().style(),
+                Settings.load(noEq.toPath()).style());
+
+        // 4. 局部损坏不影响其他键：一个键写坏了，旁边好的键仍要生效
+        var partial = new java.io.File(dir, "partial");
+        write(partial, "style=abc\nvolume=42\n");
+        var sp = Settings.load(partial.toPath());
+        check("坏键不影响好键：风格回落", Settings.defaults().style(), sp.style());
+        check("坏键不影响好键：音量仍生效", 42, sp.volume());
+
+        // 5. 文件不存在与 null 路径
+        check("偏好文件不存在返回默认音量", Settings.defaults().volume(),
+                Settings.load(new java.io.File(dir, "__not_exist__").toPath()).volume());
+        check("偏好路径为 null 返回默认", Settings.defaults().style(),
+                Settings.load(null).style());
+    }
+
+    /** 写测试文件，忽略异常（父目录已建）。 */
+    private static void write(java.io.File f, String content) {
+        try {
+            java.nio.file.Files.writeString(f.toPath(), content);
+        } catch (java.io.IOException e) {
+            System.out.println("  [注意] 写入测试文件失败: " + e.getMessage());
         }
     }
 

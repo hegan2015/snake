@@ -62,6 +62,12 @@ public final class SnakeGame {
     private final SnakeModel model = new SnakeModel(COLS, ROWS);
     private final SoundPlayer sound;
     private final Path scoreFile;
+
+    /** 偏好文件路径，与 {@link #scoreFile} 同目录。 */
+    private final Path settingsFile;
+
+    /** 玩家偏好。构造时读入，UI 变更时写回。 */
+    private final Settings settings;
     private final BoardPanel board;
 
     private Phase phase = Phase.READY;
@@ -85,8 +91,18 @@ public final class SnakeGame {
     public SnakeGame(SoundPlayer sound, Path scoreFile) {
         this.sound = sound;
         this.scoreFile = scoreFile;
+        // 偏好文件与最高分同目录：状态跟着项目走，换目录复制一份就是新玩家
+        this.settingsFile = scoreFile == null ? null : scoreFile.resolveSibling(".settings");
+        this.settings = Settings.load(settingsFile);
         this.highScore = loadHighScore();
         this.board = new BoardPanel(model);
+
+        // 音量与静音在构造期就应用：buildToolbar 里读 sound.volume() 做滑块初值，
+        // 若此时还没设进去，滑块会先显示默认值再被改，肉眼可见地跳一下。
+        sound.setVolume(settings.volume() / 100f);
+        if (settings.muted() && sound.isEnabled()) {
+            sound.toggle();
+        }
     }
 
     // --------------------------------------------------------------- 入口
@@ -251,7 +267,14 @@ public final class SnakeGame {
         styleBox.setFont(Theme.font(Font.PLAIN, 12));
         styleBox.setFocusable(false);
         styleBox.setPreferredSize(new Dimension(116, 28));
-        styleBox.addActionListener(e -> applyStyle(styleBox.getSelectedIndex()));
+        // 先设初值再挂监听：反过来的话设初值本身就会触发一次 action，
+        // 刚启动就写盘一次，既没必要也会把用户改坏的文件悄悄"修好"。
+        styleBox.setSelectedIndex(settings.style());
+        styleBox.addActionListener(e -> {
+            applyStyle(styleBox.getSelectedIndex());
+            settings.setStyle(styleBox.getSelectedIndex());
+            settings.save(settingsFile);
+        });
         right.add(styleBox);
 
         audioStatus = new JLabel();
@@ -274,6 +297,12 @@ public final class SnakeGame {
             // 调音量时给个即时反馈。拖到 0 就不响，避免用户以为坏了
             if (!volumeSlider.getValueIsAdjusting() && volumeSlider.getValue() > 0) {
                 sound.play(SoundPlayer.Sfx.TURN);
+            }
+            // 只在松手时写盘：拖动过程中会连续触发 change 事件，
+            // 每帧都写一次文件纯属浪费，而且频繁小文件写有损坏风险。
+            if (!volumeSlider.getValueIsAdjusting()) {
+                settings.setVolume(volumeSlider.getValue());
+                settings.save(settingsFile);
             }
         });
         right.add(volumeSlider);
@@ -426,6 +455,8 @@ public final class SnakeGame {
         if (on) {
             sound.play(SoundPlayer.Sfx.TURN);
         }
+        settings.setMuted(!on);
+        settings.save(settingsFile);
     }
 
     /** 把状态同步到所有控件。所有 UI 文案变化都收在这一个方法里。 */
