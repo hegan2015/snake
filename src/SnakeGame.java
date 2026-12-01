@@ -534,7 +534,11 @@ public final class SnakeGame {
     private int loadHighScore() {
         try {
             if (scoreFile != null && Files.isReadable(scoreFile)) {
-                return Integer.parseInt(Files.readString(scoreFile).trim());
+                // clamp 到 0：Integer.parseInt 能正常解析负数，不会抛异常，
+                // 于是文件里若写着 -100，最高分卡片就真的显示 -100。
+                // catch 兜不住这条——它不是异常，是一个"合法但无意义"的值。
+                // 分数是计数，不可能为负，读进来就夹回去。
+                return Math.max(0, Integer.parseInt(Files.readString(scoreFile).trim()));
             }
         } catch (Exception ignored) {
             // 文件损坏或内容不是数字，当作没有记录。最高分不值得让程序启动失败
