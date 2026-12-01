@@ -484,6 +484,17 @@ public final class SnakeGame {
                 model.step();
                 if (model.body().size() > before) {
                     sound.play(SoundPlayer.Sfx.EAT);
+                    // 吃到食物必须立刻刷新统计卡：得分、长度、速度都在这一步变化。
+                    //
+                    // 这里原本只播了音效。因为 tick() 不调 syncUi()，而 syncUi()
+                    // 又只在开局/重开/状态切换/结束时被调用，结果是整局游玩中顶部
+                    // 四张卡片的数字停在开局值，直到死亡遮罩出现才跳到总分——
+                    // 玩家在吃到食物时看不到任何数字反馈。
+                    //
+                    // 不放在每帧末尾调用：那会以 60fps 的频率对 5 个 JLabel 重复
+                    // setText 并改一次窗口标题，而这些值绝大多数帧都不变。
+                    // 吃食物是低频事件，就地刷新最省。
+                    syncUi();
                 }
                 if (model.isOver()) {
                     onGameOver();
