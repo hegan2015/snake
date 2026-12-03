@@ -1,5 +1,6 @@
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
+import java.util.ArrayList;
 import java.util.Random;
 
 /**
@@ -33,6 +34,7 @@ public final class SnakeSelfTest {
         modelCollision();
         modelTerminal();
         soundInvariants();
+        soundMixing();
         renderSmoke();
         spriteTiling();
         spriteWiring();
@@ -323,6 +325,80 @@ public final class SnakeSelfTest {
         expectThrows("时长为 0 被拒", () -> SoundSynth.sweep(440, 440, 0, 0.5f));
         expectThrows("音量越界被拒", () -> SoundSynth.sweep(440, 440, 50, 1.5f));
         expectThrows("空琶音被拒", () -> SoundSynth.arpeggio(new double[0], 50, 0.5f));
+    }
+
+    // ------------------------------------------------------- 叠音、混音与限幅
+
+    /**
+     * 混音是纯计算（{@link SoundPlayer#mixFrames} / {@link SoundPlayer#encodeFrames}），
+     * 不碰声卡，所以能在无头环境断言。这里守的是"多个音效同时响"这条规格。
+     */
+    private static void soundMixing() {
+        int block = SoundPlayer.BLOCK_FRAMES;
+
+        // 核心规格：两个声部同时播放时是逐样本相加，而不是一个等另一个播完
+        var longVoice = new SoundPlayer.Voice(constant(1000, 882));   // 20ms
+        var shortVoice = new SoundPlayer.Voice(constant(2000, 441));  // 10ms
+        var voices = new ArrayList<SoundPlayer.Voice>();
+        voices.add(longVoice);
+        voices.add(shortVoice);
+
+        int[] acc = new int[block];
+        SoundPlayer.mixFrames(voices, acc, block, 1f);
+        check("叠音是相加而非串行", 3000, acc[0]);
+        check("短声部播完后出表", 1, voices.size());
+        check("长声部继续留在表内", longVoice, voices.get(0));
+
+        SoundPlayer.mixFrames(voices, acc, block, 1f);
+        check("出表的声部不再参与混音", 1000, acc[0]);
+        check("长声部播完也出表", 0, voices.size());
+
+        // 块长固定 10ms：声部比块短时，块尾必须是静音（上一块的残留会变成周期性嗡声）
+        var brief = new ArrayList<SoundPlayer.Voice>();
+        brief.add(new SoundPlayer.Voice(constant(500, 100)));
+        SoundPlayer.mixFrames(brief, acc, block, 1f);
+        check("声部结束后块内无残留", 0, acc[400]);
+        check("声部区间内确实有值", 500, acc[99]);
+
+        // 主音量在混音时施加，同一个波形按不同音量混出不同幅度
+        var half = new ArrayList<SoundPlayer.Voice>();
+        half.add(new SoundPlayer.Voice(constant(1000, block)));
+        SoundPlayer.mixFrames(half, acc, block, 0.5f);
+        check("主音量作用于混音", 500, acc[0]);
+
+        // 溢出：20 个满幅声部相加会远超 16bit，编码后不许回绕成反相（听感上是爆裂）
+        var many = new ArrayList<SoundPlayer.Voice>();
+        for (int i = 0; i < 20; i++) {
+            many.add(new SoundPlayer.Voice(constant(30000, block)));
+        }
+        SoundPlayer.mixFrames(many, acc, block, 1f);
+        byte[] out = new byte[block * 2];
+        SoundPlayer.encodeFrames(acc, block, out);
+        int peakOut = 0;
+        boolean sameSign = true;
+        for (int i = 0; i < block; i++) {
+            int s = (short) ((out[i * 2] & 0xFF) | (out[i * 2 + 1] << 8));
+            peakOut = Math.max(peakOut, Math.abs(s));
+            if (s <= 0) {
+                sameSign = false;
+            }
+        }
+        check("叠加溢出后不回绕", true, sameSign);
+        check("叠加后压到满幅", (int) Short.MAX_VALUE, peakOut);
+        check("叠加有声音（非静音）", true, peakOut > 30000);
+
+        // 软限幅：小信号原样通过，大信号收敛到 ±满幅，且保持单调
+        check("软限幅小信号直通", 0.5, SoundPlayer.softClip(0.5));
+        check("软限幅上限为满幅", true, Math.abs(SoundPlayer.softClip(1e9) - 1.0) < 1e-9);
+        check("软限幅保负号", true, Math.abs(SoundPlayer.softClip(-1e9) + 1.0) < 1e-9);
+        check("软限幅单调", true, SoundPlayer.softClip(0.9) > SoundPlayer.softClip(0.8));
+    }
+
+    /** 生成长度 n、每个样本都是 v 的 PCM，用于断言混音的加法与限幅。 */
+    private static short[] constant(int v, int n) {
+        short[] out = new short[n];
+        java.util.Arrays.fill(out, (short) v);
+        return out;
     }
 
     private static int peak(short[] a) {
